@@ -1,14 +1,9 @@
-"""
-Retroviral Wall Challenge - Final Model
-Contact Features + Ridge Regression with Proper LOFO-CV
-"""
-
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import Ridge
+from sklearn.svm import SVC
+from sklearn.impute import SimpleImputer
 from sklearn.metrics import f1_score, precision_recall_curve
-from scipy.stats import pearsonr
 
 
 def load_data():
@@ -18,21 +13,20 @@ def load_data():
         features_df.set_index("rt_name").reindex(sequences_df["rt_name"]).reset_index()
     )
 
-    X = features_df.select_dtypes(include=[np.number]).fillna(
-        features_df.select_dtypes(include=[np.number]).median()
-    )
+    contact_cols = [
+        c
+        for c in features_df.columns
+        if "hbond" in c.lower() or "hydrophobic" in c.lower()
+    ]
+    X = features_df[contact_cols].values
     y = sequences_df["active"].values
     families = sequences_df["rt_family"].values
     rt_names = sequences_df["rt_name"].values
 
-    return X, y, families, rt_names
+    return X, y, families, rt_names, contact_cols
 
 
-def get_contact_features(X):
-    return [c for c in X.columns if "hbond" in c.lower() or "hydrophobic" in c.lower()]
-
-
-def lofo_cv(X_df, y, families, feature_cols, alpha=0.1):
+def lofo_cv(X, y, families, C=1.0, gamma="scale"):
     unique_families = np.unique(families)
     all_predictions = np.zeros(len(y))
     all_scores = np.zeros(len(y))
@@ -44,19 +38,22 @@ def lofo_cv(X_df, y, families, feature_cols, alpha=0.1):
         if len(np.unique(y[train_mask])) < 2:
             continue
 
-        X_train = X_df.loc[train_mask, feature_cols].values
-        X_test = X_df.loc[test_mask, feature_cols].values
+        X_train, X_test = X[train_mask], X[test_mask]
         y_train = y[train_mask]
 
+        imputer = SimpleImputer(strategy="median")
+        X_train = imputer.fit_transform(X_train)
+        X_test = imputer.transform(X_test)
+
         scaler = StandardScaler()
-        X_train_scaled = scaler.fit_transform(X_train)
-        X_test_scaled = scaler.transform(X_test)
+        X_train = scaler.fit_transform(X_train)
+        X_test = scaler.transform(X_test)
 
-        model = Ridge(alpha=alpha)
-        model.fit(X_train_scaled, y_train)
+        model = SVC(C=C, gamma=gamma, probability=True, random_state=42)
+        model.fit(X_train, y_train)
 
-        scores = model.predict(X_test_scaled)
-        train_scores = model.predict(X_train_scaled)
+        scores = model.predict_proba(X_test)[:, 1]
+        train_scores = model.predict_proba(X_train)[:, 1]
 
         precisions, recalls, thresholds = precision_recall_curve(y_train, train_scores)
         f1_scores = 2 * (precisions * recalls) / (precisions + recalls + 1e-10)
@@ -80,58 +77,27 @@ def evaluate(y_true, predictions, families):
     return f1, retro_tp, retro_fp
 
 
-def generate_submission(X_df, y, families, feature_cols, alpha=0.1):
-    X_all = X_df[feature_cols].values
-    scaler = StandardScaler()
-    X_all_scaled = scaler.fit_transform(X_all)
-
-    model = Ridge(alpha=alpha)
-    model.fit(X_all_scaled, y)
-    scores = model.predict(X_all_scaled)
-
-    precisions, recalls, thresholds = precision_recall_curve(y, scores)
-    f1_scores = 2 * (precisions * recalls) / (precisions + recalls + 1e-10)
-    optimal_idx = np.argmax(f1_scores)
-    optimal_threshold = (
-        thresholds[optimal_idx] if optimal_idx < len(thresholds) else 0.5
-    )
-
-    predictions = (scores >= optimal_threshold).astype(int)
-
-    return predictions, scores, optimal_threshold
-
-
 def main():
-    X, y, families, rt_names = load_data()
-    feature_cols = get_contact_features(X)
+    X, y, families, rt_names, feature_cols = load_data()
 
-    print(f"Features: {len(feature_cols)}")
-    print(f"Samples: {len(y)}")
-
-    predictions, scores = lofo_cv(X, y, families, feature_cols, alpha=0.1)
+    predictions, scores = lofo_cv(X, y, families, C=1.0, gamma="scale")
     f1, retro_tp, retro_fp = evaluate(y, predictions, families)
 
-    print(f"\nLOFO-CV Results:")
+    print(f"LOFO-CV Results:")
     print(f"  F1: {f1:.3f}")
     print(f"  Retroviral TP: {retro_tp}/12")
     print(f"  Retroviral FP: {retro_fp}")
 
-    final_preds, final_scores, threshold = generate_submission(
-        X, y, families, feature_cols, alpha=0.1
-    )
-
     submission_df = pd.DataFrame(
         {
             "rt_name": rt_names,
-            "predicted_active": final_preds,
-            "predicted_score": final_scores,
+            "predicted_active": predictions.astype(int),
+            "predicted_score": scores,
         }
     )
 
-    submission_df.to_csv("submissions/final_submission.csv", index=False)
-    print(f"\nSubmission saved: submissions/final_submission.csv")
-    print(f"  Threshold: {threshold:.3f}")
-    print(f"  Predicted active: {final_preds.sum()}")
+    submission_df.to_csv("submissions/hp2_submission.csv", index=False)
+    print(f"\nSubmission saved: submissions/hp2_submission.csv")
 
 
 if __name__ == "__main__":
